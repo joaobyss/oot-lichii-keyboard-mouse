@@ -72,7 +72,7 @@
     add     sp, sp, #(176 + 32*16)
 .endm
 
-    .text
+    .section .hook, "ax"          // its own address: see HOOK_CAVE in build_native_camera_ips.py
     .global oot_hook_rates
 
 // Replaces `str s0, [sp, #12]` at module 0x625370, in the player camera update. There s9 holds this frame's

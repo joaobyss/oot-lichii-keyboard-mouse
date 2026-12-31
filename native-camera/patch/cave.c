@@ -23,10 +23,7 @@ const volatile struct Settings oot_mcam_settings = {{'O', 'O', 'T', 'M', 'C', 'A
                                                    0.06f, 0.06f};   /* degrees per step; 0.06 = mouse_sens 5 */
 
 struct State {
-    long long last_sampling; int ready; float unused;
-    /* diagnostics, readable in guest memory at state + 0x10 (cost: a few stores per frame) */
-    unsigned yaw_calls, pitch_calls; int last_n; unsigned last_attributes;   /* calls, calls with movement */
-    long long newest_sampling; int last_x, last_y;
+    long long last_sampling; int ready;
 };
 extern volatile struct State oot_mcam_state;   /* placed in spare game BSS by the linker script */
 
@@ -40,16 +37,9 @@ static int unwrap(int d, int period) {
 }
 
 /* Mouse movement since the previous call, in degrees (game camera units). Returns 0 when there is none. */
-int oot_mouse_delta(float *yaw, float *pitch) {
+static int oot_mouse_delta(float *yaw, float *pitch) {
     MouseState s[16];
     int n = nn_hid_GetMouseStates(s, 16);
-    oot_mcam_state.last_n = n;
-    if (n > 0) {
-        oot_mcam_state.last_attributes = s[0].attributes;
-        oot_mcam_state.newest_sampling = s[0].sampling_number;
-        oot_mcam_state.last_x = s[0].x;
-        oot_mcam_state.last_y = s[0].y;
-    }
     *yaw = 0.0f;
     *pitch = 0.0f;
     if (n <= 0 || !(s[0].attributes & 2)) {   /* not connected (Lichii mouse_enabled is off) */
@@ -94,9 +84,7 @@ int oot_mouse_delta(float *yaw, float *pitch) {
    applies both numbers to the camera unchanged (yaw += rate, pitch += rate within the pitch limits). */
 void oot_cam_rates(float *yaw_rate, float *pitch_rate) {
     float yaw, pitch;
-    oot_mcam_state.yaw_calls++;
     if (!oot_mouse_delta(&yaw, &pitch)) return;
-    oot_mcam_state.pitch_calls++;            /* frames that had mouse movement */
     *yaw_rate += yaw;
     *pitch_rate += pitch;
 }

@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <math.h>
 typedef struct { long long sampling_number; int x, y, delta_x, delta_y, wy, wx; unsigned buttons, attributes; } MS;
-struct State { long long last_sampling; int ready; float unused; unsigned a, b; int c; unsigned d; long long e; int f, g; };
+struct State { long long last_sampling; int ready; };
 volatile struct State oot_mcam_state;
 static MS hist[64]; static int nhist = 0; static long long seq = 100; static int px = 640, py = 360;
 static void sample(int x, int y) { MS m = {0}; m.sampling_number = ++seq; m.x = x; m.y = y; m.delta_x = x - px; m.delta_y = y - py; m.attributes = 2; px = x; py = y; hist[nhist++ % 64] = m; }
