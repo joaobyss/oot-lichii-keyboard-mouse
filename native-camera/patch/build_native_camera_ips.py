@@ -3,8 +3,12 @@
     python build_native_camera_ips.py [--llvm <dir with clang/ld.lld/llvm-objcopy>] [--main <main.elf>] [--out <dir>]
 
 What it does
-  1. Compiles cave.c + hooks.S for AArch64 and links them at a fixed address in the unused space after the
-     game's code (module offset 0x3C46400; the Dynamic FPS patch uses 0x3C46200-0x3C46277).
+  1. Compiles cave.c + hooks.S for AArch64 and links them at two fixed addresses in the unused space after the
+     game's code. That page is shared: Dynamic FPS uses 0x3C46200-0x3C46277, and Fritchii's built-in patches use
+     0x3C463A0-0x3C46BF3 and 0x3C46DC0-0x3C46FFF. A mod that writes there makes Fritchii skip the built-in
+     patch it overlaps (it was "High refresh fixes" when everything sat at 0x3C46400). Two free gaps are left:
+     hooks.S goes in 0x3C46280-0x3C4639F, cave.c in 0x3C46BF8-0x3C46DBF. Not both possible at once with the
+     Hyrule Cheat Menu (0x3C46280) or the community ultrawide mod (0x3C46C00), which use the same gaps.
   2. Replaces one game instruction with a branch into that code: module 0x0625370 `str s0, [sp, #12]`
      in the player camera update, where the right stick has just been turned into this frame's yaw and pitch.
   3. Writes <out>/MouseCamera-Native/exefs/<build id>.ips (IPS32: offsets are module offset + 0x100).
@@ -21,9 +25,9 @@ import tempfile
 
 BUILD_ID = 'E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348'
 ELF_BASE = 0x80B75000                 # address the offsets below are written against
-CAVE = 0x3C46400                      # module offset of the code cave
-CAVE_END = 0x3C47000                  # end of the executable segment (page end)
-STATE = 0x4E9FE40                     # module offset of spare BSS for the state (Dynamic FPS uses 0x4E9FE00-0x4E9FE0F)
+HOOK_CAVE, HOOK_CAVE_END = 0x3C46280, 0x3C463A0   # module offsets of the gap for hooks.S
+CAVE, CAVE_END = 0x3C46BF8, 0x3C46DC0             # ... and of the gap for cave.c (code + settings)
+STATE = 0x4E9EFB0                     # module offset of spare BSS (Fritchii uses 0x4E9EE00-0x4E9EFA7 and 0x4E9FE00-0x4E9FEFF)
 GET_MOUSE_STATES = 0x3C44800          # module offset of the game's PLT stub for nn::hid::GetMouseStates
 HOOKS = [  # module offset, expected original instruction, symbol
     (0x0625370, 0xBD000FE0, 'oot_hook_rates'),   # str s0, [sp, #12]  (player camera: stick -> turn this frame)
@@ -65,7 +69,7 @@ def main():
     objcopy, nm = os.path.join(a.llvm, 'llvm-objcopy'), os.path.join(a.llvm, 'llvm-nm')
 
     with tempfile.TemporaryDirectory() as t:
-        flags = ['--target=aarch64-none-elf', '-mcpu=cortex-a78', '-O2', '-ffreestanding', '-fno-builtin',
+        flags = ['--target=aarch64-none-elf', '-mcpu=cortex-a78', '-Oz', '-ffreestanding', '-fno-builtin',
                  '-fno-stack-protector', '-fno-pic', '-fno-asynchronous-unwind-tables', '-mno-outline-atomics',
                  '-fno-common', '-Wall', '-Werror']
         run([clang] + flags + ['-c', os.path.join(HERE, 'cave.c'), '-o', os.path.join(t, 'cave.o')])
@@ -76,6 +80,8 @@ def main():
 oot_mcam_state = {ELF_BASE + STATE:#x};
 _ZN2nn3hid14GetMouseStatesEPNS0_10MouseStateEi = {ELF_BASE + GET_MOUSE_STATES:#x};
 SECTIONS {{
+  . = {ELF_BASE + HOOK_CAVE:#x};
+  .hook : {{ *(.hook) }}
   . = {ELF_BASE + CAVE:#x};
   .cave : {{ *(.text .text.*) *(.rodata .rodata.*) }}
   /DISCARD/ : {{ *(.comment) *(.note*) *(.eh_frame*) }}
@@ -87,17 +93,21 @@ SECTIONS {{
         for bad in ('.data', '.bss'):
             if f' {bad} ' in sects or f' {bad}.' in sects:
                 sys.exit(f'the cave must not have {bad}: everything has to live in the code segment')
-        blob_path = os.path.join(t, 'cave.bin')
-        run([objcopy, '-O', 'binary', '--only-section=.cave', elf, blob_path])
-        blob = open(blob_path, 'rb').read()
+        def section(name):
+            path = os.path.join(t, 'section.bin')
+            run([objcopy, '-O', 'binary', '--only-section=' + name, elf, path])
+            return open(path, 'rb').read()
+        hook_blob, blob = section('.hook'), section('.cave')
         sym = symbols(nm, elf)
 
+    if HOOK_CAVE + len(hook_blob) > HOOK_CAVE_END:
+        sys.exit(f'hook code too large: {len(hook_blob)} bytes, room for {HOOK_CAVE_END - HOOK_CAVE}')
     if CAVE + len(blob) > CAVE_END:
         sys.exit(f'cave too large: {len(blob)} bytes, room for {CAVE_END - CAVE}')
     if b'OOTMCAM1' not in blob:
         sys.exit('settings block missing from the cave')
 
-    patches = [(CAVE, blob)]
+    patches = [(HOOK_CAVE, hook_blob), (CAVE, blob)]
     for off, expect, name in HOOKS:
         patches.append((off, struct.pack('<I', bl(ELF_BASE + off, sym[name]))))
 
@@ -109,8 +119,7 @@ SECTIONS {{
             got = struct.unpack('<I', at(off, 4))[0]
             if got != expect:
                 sys.exit(f'{name}: game instruction at {off:#x} is {got:#010x}, expected {expect:#010x} (other game version?)')
-        tail = at(CAVE, CAVE_END - CAVE)
-        if tail.strip(b'\0'):
+        if (at(HOOK_CAVE, HOOK_CAVE_END - HOOK_CAVE) + at(CAVE, CAVE_END - CAVE)).strip(b'\0'):
             sys.exit('the cave area is not empty in this main')
         print('main checked: hook instructions and cave area match')
 
@@ -122,7 +131,7 @@ SECTIONS {{
     ips += b'EEOF'
     path = os.path.join(out_dir, BUILD_ID + '.ips')
     open(path, 'wb').write(ips)
-    print(f'cave {len(blob)} bytes at module {CAVE:#x}; hooks: ' +
+    print(f'hook {len(hook_blob)} bytes at module {HOOK_CAVE:#x}, cave {len(blob)} bytes at {CAVE:#x}; hooks: ' +
           ', '.join(f'{n} {sym[n]:#x}' for _, _, n in HOOKS))
     print('wrote', os.path.normpath(path))
 
